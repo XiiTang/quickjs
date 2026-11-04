@@ -46,3 +46,12 @@ construction and iterator cleanup). Keep cur_pc intact for Error and
 resumption. Check these paths on each upgrade. tests/active-location.c
 also rejects stale PCs and a first mapping beyond the query. Boundless's
 call_site tests cover both field forms and a nearer module trap.
+
+## Close an iteration on continue
+
+Carry [quickjs-ng/quickjs#1876](https://github.com/quickjs-ng/quickjs/pull/1876)
+(e724513) for Boundless #3635. A Program can send the last item's value
+for every callback if continue skips the iteration's normal close. Route
+continue through that close before the increment or test. Keep break,
+finally and iterator cleanup. Run tests/test_loop.js and the Program
+closure regressions. Retire when a release includes that correction.
