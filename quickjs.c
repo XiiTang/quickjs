@@ -1978,6 +1978,34 @@ static void js_arena_free_all(JSRuntime *rt)
     }
 }
 
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+/* Private WASI ABI. The host traps at the proved denial, before a JavaScript
+   exception, pending job or allocation fallback can erase its cause. */
+enum {
+    BOUNDLESS_QUICKJS_HEAP = 1,
+    BOUNDLESS_ALLOCATION = 2,
+    BOUNDLESS_BOOTSTRAP_ALLOCATION = 3,
+};
+
+__attribute__((import_module("boundless"), import_name("allocation_failed"), noreturn))
+extern void boundless_allocation_failed(uint32_t reason, size_t maximum, size_t attempted);
+
+static bool boundless_invalid_allocation(const JSMallocState *s, size_t old_size,
+                                         size_t size)
+{
+    /* Invalid size and arithmetic overflow are not allocator denials. Check
+       both the arena's rounded layout and the configured-limit calculation. */
+    if (size > SIZE_MAX - (JS_ARENA_ALIGN - 1) - sizeof(JSMallocBlockHeader) ||
+        old_size > s->malloc_size ||
+        size > SIZE_MAX - (s->malloc_size - old_size))
+        return true;
+    size_t attempted = s->malloc_size - old_size + size;
+    if (s->malloc_limit && attempted > s->malloc_limit - 1)
+        boundless_allocation_failed(BOUNDLESS_QUICKJS_HEAP, s->malloc_limit - 1, attempted);
+    return false;
+}
+#endif
+
 void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
 {
     void *ptr;
@@ -1991,11 +2019,20 @@ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
             return NULL;
 
     s = &rt->malloc_state;
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (count == 0 || size == 0 || boundless_invalid_allocation(s, 0, count * size))
+        return NULL;
+#else
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
     if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1))
         return NULL;
+#endif
 
     ptr = js_arena_calloc(rt, count, size);
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (unlikely(!ptr))
+        boundless_allocation_failed(BOUNDLESS_ALLOCATION, 0, 0);
+#endif
     if (!ptr)
         return NULL;
 
@@ -2014,11 +2051,20 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
         return NULL;
 
     s = &rt->malloc_state;
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (boundless_invalid_allocation(s, 0, size))
+        return NULL;
+#else
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
     if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
         return NULL;
+#endif
 
     ptr = js_arena_malloc(rt, size);
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (unlikely(!ptr))
+        boundless_allocation_failed(BOUNDLESS_ALLOCATION, 0, 0);
+#endif
     if (!ptr)
         return NULL;
 
@@ -2061,11 +2107,20 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
     }
     old_size = js_arena_usable_size(rt, ptr);
     s = &rt->malloc_state;
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (boundless_invalid_allocation(s, old_size, size))
+        return NULL;
+#else
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
     if (s->malloc_size + size - old_size > s->malloc_limit - 1)
         return NULL;
+#endif
 
     ptr = js_arena_realloc(rt, ptr, size);
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (unlikely(!ptr))
+        boundless_allocation_failed(BOUNDLESS_ALLOCATION, 0, 0);
+#endif
     if (!ptr)
         return NULL;
 
@@ -2321,6 +2376,10 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     ms.malloc_limit = 0;
 
     rt = mf->js_calloc(opaque, 1, sizeof(JSRuntime));
+#ifdef CONFIG_BOUNDLESS_TERMINAL_ALLOCATION
+    if (unlikely(!rt))
+        boundless_allocation_failed(BOUNDLESS_BOOTSTRAP_ALLOCATION, 0, sizeof(JSRuntime));
+#endif
     if (!rt)
         return NULL;
     rt->mf = *mf;
