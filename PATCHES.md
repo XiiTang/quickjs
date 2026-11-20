@@ -15,3 +15,17 @@ embedder sets one.
 
 Regression: Boundless's script runtime test that recurses without end and
 expects `RangeError: Maximum call stack size exceeded`.
+
+## Report a configured heap denial to the embedder
+
+Upstream's calloc, malloc and realloc checks return null when QuickJS refuses
+the configured limit. JavaScript may catch the exception, and engine paths such
+as Promise reaction enqueue can discard the failure. Backing allocator failure
+also returns null. Boundless needs the configured denial itself so its WASI
+host can trap and record the instance's cause before guest execution resumes.
+The optional per-runtime hook runs only at those three configured comparisons.
+Runtimes without a hook retain upstream behavior.
+
+Regression: the API test exercises calloc, malloc and realloc denials, invalid
+requests and a disabled hook. Boundless also exercises a guest that tries to
+catch the denial and checks the Command's typed result.
