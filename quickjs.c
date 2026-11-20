@@ -337,6 +337,7 @@ typedef struct JSClass {
 struct JSRuntime {
     JSMallocFunctions mf;
     JSMallocState malloc_state;
+    void (*memory_limit_hook)(void);
     JSArenaState arena_state;
     const char *rt_info;
 
@@ -1977,6 +1978,13 @@ static void js_arena_free_all(JSRuntime *rt)
     }
 }
 
+static void *memory_limit_denied(JSRuntime *rt)
+{
+    if (rt->memory_limit_hook)
+        rt->memory_limit_hook();
+    return NULL;
+}
+
 void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
 {
     void *ptr;
@@ -1992,7 +2000,7 @@ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
     s = &rt->malloc_state;
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
     if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1))
-        return NULL;
+        return memory_limit_denied(rt);
 
     ptr = js_arena_calloc(rt, count, size);
     if (!ptr)
@@ -2015,7 +2023,7 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
     s = &rt->malloc_state;
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
     if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
-        return NULL;
+        return memory_limit_denied(rt);
 
     ptr = js_arena_malloc(rt, size);
     if (!ptr)
@@ -2062,7 +2070,7 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
     s = &rt->malloc_state;
     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
     if (s->malloc_size + size - old_size > s->malloc_limit - 1)
-        return NULL;
+        return memory_limit_denied(rt);
 
     ptr = js_arena_realloc(rt, ptr, size);
     if (!ptr)
@@ -2437,6 +2445,11 @@ JSRuntime *JS_NewRuntime(void)
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit)
 {
     rt->malloc_state.malloc_limit = limit;
+}
+
+void JS_SetMemoryLimitHook(JSRuntime *rt, void (*hook)(void))
+{
+    rt->memory_limit_hook = hook;
 }
 
 void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags)

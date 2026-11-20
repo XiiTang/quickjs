@@ -2444,8 +2444,40 @@ static void dynamic_import_deferred_reject(void)
     JS_FreeRuntime(rt);
 }
 
+static unsigned memory_limit_denials;
+
+static void record_memory_limit_denial(void)
+{
+    ++memory_limit_denials;
+}
+
+static void test_memory_limit_hook(void)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    assert(rt);
+    void *ptr = js_malloc_rt(rt, 16);
+    assert(ptr);
+    JS_SetMemoryLimitHook(rt, record_memory_limit_denial);
+    JS_SetMemoryLimit(rt, 1);
+    assert(!js_calloc_rt(rt, SIZE_MAX, 2));
+    assert(!js_malloc_rt(rt, 0));
+    assert(memory_limit_denials == 0);
+    assert(!js_calloc_rt(rt, 1, 16));
+    assert(memory_limit_denials == 1);
+    assert(!js_malloc_rt(rt, 16));
+    assert(memory_limit_denials == 2);
+    assert(!js_realloc_rt(rt, ptr, 32));
+    assert(memory_limit_denials == 3);
+    JS_SetMemoryLimitHook(rt, NULL);
+    assert(!js_malloc_rt(rt, 16));
+    assert(memory_limit_denials == 3);
+    js_free_rt(rt, ptr);
+    JS_FreeRuntime(rt);
+}
+
 int main(void)
 {
+    test_memory_limit_hook();
     cfunctions();
     sync_call();
     async_call();
