@@ -437,6 +437,7 @@ typedef struct JSStackFrame {
     uint16_t arg_count;
     bool is_strict_mode;
     bool is_constructor; /* true if invoked as a constructor (new) */
+    bool location_unknown; /* cur_pc belongs to an earlier operation */
     /* only used in generators. Current stack pointer value. NULL if
        the function is running. */
     JSValue *cur_sp;
@@ -8160,6 +8161,8 @@ bool JS_GetActiveLocation(JSContext *ctx, JSAtom filename, uint32_t depth,
             uintptr_t base = (uintptr_t)b->byte_code_buf;
             bool mapped = false;
             int row, col;
+            if (sf->location_unknown)
+                return false;
             if (!sf->cur_pc || !b->byte_code_buf || b->byte_code_len <= 0 ||
                 pc <= base || pc - base > (uintptr_t)b->byte_code_len ||
                 b->pc2line_len <= 0)
@@ -18224,6 +18227,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 #endif
 
  restart:
+    /* Some implicit callbacks have no dedicated source mapping. Hide
+       the previous call during reentry without changing Error's cur_pc.
+       This also resets the flag on catch and generator resumption. */
+    sf->location_unknown = false;
     for(;;) {
         int call_argc;
         JSValue *call_argv;
@@ -18839,7 +18846,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         CASE(OP_get_super):
             {
                 JSValue proto;
+                sf->location_unknown = true;
                 proto = JS_GetPrototype(ctx, sp[-1]);
+                sf->location_unknown = false;
                 if (JS_IsException(proto))
                     goto exception;
                 JS_FreeValue(ctx, sp[-1]);
@@ -19197,8 +19206,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 atom = get_u32(pc);
                 pc += 4;
 
+                sf->location_unknown = true;
                 if (JS_GetGlobalVarRef(ctx, atom, sp))
                     goto exception;
+                sf->location_unknown = false;
                 sp += 2;
             }
             BREAK;
@@ -19493,8 +19504,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 JSValue error_state = sp[-2];
                 sp--;
                 if (!JS_IsUninitialized(error_state)) {
+                    sf->location_unknown = true;
                     JSValue se = js_new_suppressed_error(ctx, new_error,
                                                          error_state);
+                    sf->location_unknown = false;
                     JS_FreeValue(ctx, new_error);
                     JS_FreeValue(ctx, error_state);
                     if (JS_IsException(se)) {
@@ -19788,8 +19801,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 atom = get_u32(pc);
                 pc += 4;
 
+                sf->location_unknown = true;
                 ret = JS_DefinePropertyValue(ctx, sp[-2], atom, sp[-1],
                                              JS_PROP_C_W_E | JS_PROP_THROW);
+                sf->location_unknown = false;
                 sp--;
                 if (unlikely(ret < 0))
                     goto exception;
@@ -19811,7 +19826,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         CASE(OP_set_name_computed):
             {
                 int ret;
+                sf->location_unknown = true;
                 ret = JS_DefineObjectNameComputed(ctx, sp[-1], sp[-2], JS_PROP_CONFIGURABLE);
+                sf->location_unknown = false;
                 if (unlikely(ret < 0))
                     goto exception;
             }
@@ -19846,7 +19863,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
                 is_computed = (opcode == OP_define_method_computed);
                 if (is_computed) {
+                    sf->location_unknown = true;
                     atom = JS_ValueToAtom(ctx, sp[-2]);
+                    sf->location_unknown = false;
                     if (unlikely(atom == JS_ATOM_NULL))
                         goto exception;
                     opcode += OP_define_method - OP_define_method_computed;
@@ -19900,10 +19919,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 atom = get_u32(pc);
                 class_flags = pc[4];
                 pc += 5;
+                sf->location_unknown = true;
                 if (js_op_define_class(ctx, sp, atom, class_flags,
                                        var_refs, sf,
                                        (opcode == OP_define_class_computed)) < 0)
                     goto exception;
+                sf->location_unknown = false;
             }
             BREAK;
 
@@ -20118,8 +20139,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         CASE(OP_define_array_el):
             {
                 int ret;
+                sf->location_unknown = true;
                 ret = JS_DefinePropertyValueValue(ctx, sp[-3], js_dup(sp[-2]), sp[-1],
                                                   JS_PROP_C_W_E | JS_PROP_THROW);
+                sf->location_unknown = false;
                 sp -= 1;
                 if (unlikely(ret < 0))
                     goto exception;
@@ -20963,7 +20986,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     /* enumerator: close it with a throw */
                     JS_FreeValue(ctx, sp[-1]); /* drop the next method */
                     sp--;
+                    sf->location_unknown = true;
                     JS_IteratorClose(ctx, sp[-1], true);
+                    sf->location_unknown = false;
                 } else {
                     *sp++ = rt->current_exception;
                     rt->current_exception = JS_UNINITIALIZED;

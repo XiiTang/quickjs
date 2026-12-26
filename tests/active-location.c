@@ -42,6 +42,14 @@ int main(void)
     frames[8].cur_func = JS_MKPTR(JS_TAG_OBJECT, &fn);
     frames[8].cur_pc = code + 4;
     assert(READ() && line == 4 && col == 8);
+    frames[8].location_unknown = true;
+    assert(!READ()); /* a previous PC and an outer mapping are both valid */
+    frames[8].location_unknown = false;
+    frames[8].cur_pc = code + 2;
+    table[1] = 1; /* first mapping starts after the queried offset */
+    assert(!READ());
+    table[1] = 0;
+    frames[8].cur_pc = code + 4;
     b.backtrace_barrier = true;
     assert(READ() && line == 4);
     b.filename = other;

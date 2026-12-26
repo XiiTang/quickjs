@@ -45,3 +45,13 @@ PC bounds and absent or truncated mappings. On upgrade recheck callback frame
 creation, bytecode classes, next-PC saves including tail calls and resumption,
 table encoding, barriers and debug/optimization flags against the guest tests.
 Reassess when upstream offers an equivalent hook-independent query.
+
+A saved PC must belong to the current operation. Upstream 0.16.2 and
+0.19.0 can leave a prior call in cur_pc when field definition invokes a
+Proxy trap. A second field then appears to be the first. Mark the location
+unknown around implicit callbacks without a reliable save (including
+class heritage, key conversion, global reference lookup, suppressed error
+construction and iterator cleanup). Keep cur_pc intact for Error and
+resumption. Check these paths on each upgrade. tests/active-location.c
+also rejects stale PCs and a first mapping beyond the query. Boundless's
+call_site tests cover both field forms and a nearer module trap.
