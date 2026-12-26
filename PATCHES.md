@@ -29,3 +29,19 @@ Runtimes without a hook retain upstream behavior.
 Regression: the API test exercises calloc, malloc and realloc denials, invalid
 requests and a disabled hook. Boundless also exercises a guest that tries to
 catch the denial and checks the Command's typed result.
+
+## Read an active call location without constructing an Error
+
+Boundless's program-guest uses JS_GetActiveLocation through rquickjs to
+identify the nearest active module frame within a fixed depth. The ordinary
+Error path observes application hooks and has a first-line fallback. Preserve
+that path unchanged for JavaScript. For the embedder, require an actual
+decoded mapping and a valid saved next PC. Never guess an outer call site.
+The walk neither allocates nor calls JavaScript. It copies out integers only.
+
+Run tests/active-location.c instead of quickjs.c with the usual engine
+sources. It covers native depth, barriers, missing frames, unrelated names,
+PC bounds and absent or truncated mappings. On upgrade recheck callback frame
+creation, bytecode classes, next-PC saves including tail calls and resumption,
+table encoding, barriers and debug/optimization flags against the guest tests.
+Reassess when upstream offers an equivalent hook-independent query.

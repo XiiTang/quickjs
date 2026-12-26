@@ -1283,6 +1283,9 @@ JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
 JS_EXTERN int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
 
 /* only exported for os.Worker() */
+/* Read only active frames. Return false without a mapped location. */
+JS_EXTERN bool JS_GetActiveLocation(JSContext *ctx, JSAtom filename, uint32_t depth,
+                                    int *line, int *column);
 JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
 /* only exported for os.Worker() */
 JS_EXTERN JSValue JS_LoadModule(JSContext *ctx, const char *basename,

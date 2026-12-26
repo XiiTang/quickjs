@@ -8079,13 +8079,15 @@ static int get_sleb128(int32_t *pval, const uint8_t *buf,
     return ret;
 }
 
-static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
-                         uint32_t pc_value, int *col)
+static int lookup_line(JSFunctionBytecode *b, uint32_t pc_value, int *col,
+                       bool *mapped)
 {
     const uint8_t *p_end, *p;
     int new_line_num, new_col_num, line_num, col_num, pc, ret;
     int32_t v;
     unsigned int op;
+
+    bool found = false;
 
     *col = 1;
     p = b->pc2line_buf;
@@ -8121,14 +8123,58 @@ static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
         new_col_num = col_num + v;
         if (pc_value < pc)
             break;
+        found = true;
         line_num = new_line_num;
         col_num = new_col_num;
     }
+    if (mapped)
+        *mapped = found;
     *col = col_num;
     return line_num;
 fail:
     /* should never happen */
     return b->line_num;
+}
+
+static int find_line_num(JSContext *ctx, JSFunctionBytecode *b,
+                         uint32_t pc_value, int *col)
+{
+    return lookup_line(b, pc_value, col, NULL);
+}
+
+bool JS_GetActiveLocation(JSContext *ctx, JSAtom filename, uint32_t depth,
+                          int *line, int *column)
+{
+    JSStackFrame *sf;
+    if (filename == JS_ATOM_NULL)
+        return false;
+    for (sf = ctx->rt->current_stack_frame; sf && depth; sf = sf->prev_frame, depth--) {
+        JSFunctionBytecode *b = JS_GetFunctionBytecode(sf->cur_func);
+        if (!b)
+            continue; /* Native frames count towards depth too. */
+        if (b->filename == filename) {
+            /* The interpreter saves the next PC in this frame's own code.
+               Validate its address before indexing, without subtracting
+               pointers that might belong to different arrays. */
+            uintptr_t pc = (uintptr_t)sf->cur_pc;
+            uintptr_t base = (uintptr_t)b->byte_code_buf;
+            bool mapped = false;
+            int row, col;
+            if (!sf->cur_pc || !b->byte_code_buf || b->byte_code_len <= 0 ||
+                pc <= base || pc - base > (uintptr_t)b->byte_code_len ||
+                b->pc2line_len <= 0)
+                return false;
+            row = lookup_line(b, (uint32_t)(pc - base - 1), &col, &mapped);
+            if (!mapped || row <= 0 || col <= 0)
+                return false;
+            *line = row;
+            *column = col;
+            return true;
+        }
+        if (b->backtrace_barrier)
+            break;
+    }
+    return false;
 }
 
 /* in order to avoid executing arbitrary code during the stack trace
