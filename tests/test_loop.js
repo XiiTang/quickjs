@@ -551,3 +551,35 @@ function test_iteration_pattern() {
     assert(seen.join(), "1,ReferenceError,3,ReferenceError,b,ReferenceError,5,6");
 }
 test_iteration_pattern();
+
+function test_catch_binding_cleanup() {
+    const sentinel = {};
+    function check(input, expected) {
+        let cleaned = 0, error;
+        try {
+            try { throw input; }
+            catch ({message = message}) {
+                if (message === sentinel) throw message;
+            } finally { ++cleaned; }
+        } catch (e) { error = e; }
+        assert(cleaned, 1);
+        assert(error === expected || error instanceof expected);
+    }
+    check({}, ReferenceError);
+    check(null, TypeError);
+    check({message: 1}, undefined);
+    check({message: sentinel}, sentinel);
+    check({get message() { throw sentinel; }}, sentinel);
+
+    let cleaned = 0;
+    function* suspend() {
+        try { throw []; }
+        catch ([x = yield 1]) {}
+        finally { ++cleaned; }
+    }
+    const g = suspend();
+    assert(g.next().value, 1);
+    assert(g.return(3).value, 3);
+    assert(cleaned, 1);
+}
+test_catch_binding_cleanup();

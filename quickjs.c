@@ -30550,7 +30550,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
 
                 emit_label(s, label_catch);
                 /* Enter on the exception edge, before binding the parameter. */
+                bool pattern = false;
                 push_scope(s);  /* catch variable */
+                push_break_entry(s->cur_func, &block_env, JS_ATOM_NULL,
+                                 -1, -1, 1);
+                block_env.label_finally = label_finally;
 
                 if (s->token.val == '{') {
                     /* support optional-catch-binding feature */
@@ -30560,6 +30564,19 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                         goto fail;
                     if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
                         if (s->token.val == '[' || s->token.val == '{') {
+                            /* OP_catch must see the same stack depth on entry
+                               and unwind, including return from a yield. */
+                            int tmp = add_var(s->ctx, s->cur_func, JS_ATOM__ret_);
+                            if (tmp < 0)
+                                goto fail;
+                            pattern = true;
+                            emit_op(s, OP_put_loc);
+                            emit_u16(s, tmp);
+                            emit_goto(s, OP_catch, label_catch2);
+                            emit_op(s, OP_get_loc);
+                            emit_u16(s, tmp);
+                            emit_op(s, OP_set_loc_uninitialized);
+                            emit_u16(s, tmp);
                             /* XXX: TOK_LET is not completely correct */
                             if (js_parse_destructuring_element(s, TOK_LET, false, true, -1, true, false) < 0)
                                 goto fail;
@@ -30582,14 +30599,10 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                     if (js_parse_expect(s, ')'))
                         goto fail;
                 }
-                /* XXX: should keep the address to nop it out if there is no finally block */
-                emit_goto(s, OP_catch, label_catch2);
+                if (!pattern)
+                    emit_goto(s, OP_catch, label_catch2);
 
                 push_scope(s);  /* catch block */
-                push_break_entry(s->cur_func, &block_env, JS_ATOM_NULL,
-                                 -1, -1, 1);
-                block_env.label_finally = label_finally;
-
                 if (js_parse_block(s))
                     goto fail;
 

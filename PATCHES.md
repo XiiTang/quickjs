@@ -83,3 +83,13 @@ scope entry before each lexical pattern, including for-await-of.
 Keep the RHS scope, simple stores, var, assignment targets and iterator
 cleanup. tests/test_loop.js contrasts lexical patterns and var. Retire
 when a release passes these cases. See Boundless #3635.
+
+## Protect catch patterns through initialization
+
+Boundless #6676. A default reading its own uninitialized binding now
+throws as required. Install the existing finally handler before the
+pattern can throw. Save the exception in a temporary local and clear
+it immediately after reloading it. A swap breaks the stack verifier. Include
+generator return from a suspended initializer in the same protected
+region. Simple and absent parameters keep their bytecode. Retire when
+upstream passes test_catch_binding_cleanup in tests/test_loop.js.
