@@ -495,3 +495,21 @@ test_try_catch5();
 test_try_catch6();
 test_try_catch7();
 test_try_catch8();
+
+function test_reenter_after_throw() {
+    "use strict";
+    const saved = [];
+    let outer = 0;
+    for (const item of [1, 2, 3]) {
+        try {
+            const x = item;
+            function value() { return x + outer; }
+            saved.push(() => value());
+            if (item === 1) throw item;
+            if (item === 2) null.missing;
+        } catch {}
+    }
+    outer = 10;
+    assert(saved.map(f => f()).join(), "11,12,13");
+}
+test_reenter_after_throw();

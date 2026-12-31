@@ -55,3 +55,14 @@ for every callback if continue skips the iteration's normal close. Route
 continue through that close before the increment or test. Keep break,
 finally and iterator cleanup. Run tests/test_loop.js and the Program
 closure regressions. Retire when a release includes that correction.
+
+## Preserve captured block values across a caught throw
+
+[quickjs-ng/quickjs#1875](https://github.com/quickjs-ng/quickjs/issues/1875)
+also affects blocks without continue. A same-function handler can bypass
+leave_scope. On re-entry detach that block's old captured slots before
+creating any new block functions. Keep normal close, exception dispatch,
+function entry and outer bindings unchanged. A captured block pays one
+additional close per captured slot on entry. Run tests/test_loop.js
+and Boundless #3635's suspended and synchronous Program cases. Recheck
+both examples on the next release and retire this when both pass.

@@ -35784,6 +35784,20 @@ static int eval_scope_operand(JSContext *ctx, int first)
     return first + 1;
 }
 
+static void emit_close_captured(DynBuf *out, JSFunctionDef *s, int scope)
+{
+    int idx;
+    for (idx = s->scopes[scope].first; idx >= 0; idx = s->vars[idx].scope_next) {
+        JSVarDef *vd = &s->vars[idx];
+        if (vd->scope_level != scope)
+            break;
+        if (vd->is_captured) {
+            dbuf_putc(out, OP_close_loc);
+            dbuf_put_u16(out, idx);
+        }
+    }
+}
+
 static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
 {
     int pos, pos_next, bc_len, op, len, i, idx, line_num, col_num;
@@ -36009,6 +36023,11 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
 
                 if (scope == s->body_scope) {
                     instantiate_hoisted_definitions(ctx, s, &bc_out);
+                } else if (scope > s->body_scope) {
+                    /* A throw caught in this function can skip leave_scope.
+                       Detach all old captures before any new block function
+                       can capture another slot in this scope. */
+                    emit_close_captured(&bc_out, s, scope);
                 }
 
                 for(scope_idx = s->scopes[scope].first; scope_idx >= 0;) {
@@ -36038,22 +36057,7 @@ static __exception int resolve_variables(JSContext *ctx, JSFunctionDef *s)
             break;
 
         case OP_leave_scope:
-            {
-                int scope_idx, scope = get_u16(bc_buf + pos + 1);
-
-                for(scope_idx = s->scopes[scope].first; scope_idx >= 0;) {
-                    JSVarDef *vd = &s->vars[scope_idx];
-                    if (vd->scope_level == scope) {
-                        if (vd->is_captured) {
-                            dbuf_putc(&bc_out, OP_close_loc);
-                            dbuf_put_u16(&bc_out, scope_idx);
-                        }
-                        scope_idx = vd->scope_next;
-                    } else {
-                        break;
-                    }
-                }
-            }
+            emit_close_captured(&bc_out, s, get_u16(bc_buf + pos + 1));
             break;
 
         case OP_dispose_scope:
