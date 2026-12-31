@@ -513,3 +513,25 @@ function test_reenter_after_throw() {
     assert(saved.map(f => f()).join(), "11,12,13");
 }
 test_reenter_after_throw();
+
+function test_handler_reentry() {
+    const saved = [], normal = [], pattern = [], array = [], cleanup = [];
+    for (const i of [1, 2, 3]) {
+        try { throw i; } catch (e) { normal.push(() => e); }
+        try {
+            try { throw i; } catch (e) { saved.push(() => e); throw 0; }
+        } catch {} finally {
+            const v = i;
+            cleanup.push(() => v);
+        }
+        try {
+            try { throw {i}; } catch ({i: e}) { pattern.push(() => e); null.missing; }
+        } catch {}
+        try {
+            try { throw [i]; } catch ([e]) { array.push(() => e); throw 0; }
+        } catch {}
+    }
+    for (const group of [saved, normal, pattern, array, cleanup])
+        assert(group.map(f => f()).join(), "1,2,3");
+}
+test_handler_reentry();

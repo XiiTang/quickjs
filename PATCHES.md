@@ -66,3 +66,10 @@ function entry and outer bindings unchanged. A captured block pays one
 additional close per captured slot on entry. Run tests/test_loop.js
 and Boundless #3635's suspended and synchronous Program cases. Recheck
 both examples on the next release and retire this when both pass.
+
+A catch parameter's scope must start at the exception label. Previously
+the jump skipped entry, so after a second throw the next handler reused
+a captured parameter. Move the label ahead of scope entry, keeping the
+exception on the stack. No change to exception dispatch or finally.
+tests/test_loop.js covers normal exits, rethrows and both binding patterns.
+Recheck this case separately when retiring the block patch.
