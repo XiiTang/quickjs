@@ -540,6 +540,8 @@ JS_EXTERN JSRuntime *JS_NewRuntime(void);
 JS_EXTERN void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
 /* use 0 to disable memory limit */
 JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
+/* The hook may report the denial but must not reenter the runtime. */
+JS_EXTERN void JS_SetMemoryLimitHook(JSRuntime *rt, void (*hook)(void));
 JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
 JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
 JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);
@@ -1390,6 +1392,9 @@ JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
    returns a module. */
 JS_EXTERN int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
 
+/* Read only active frames. Return false without a mapped location. */
+JS_EXTERN bool JS_GetActiveLocation(JSContext *ctx, JSAtom filename, uint32_t depth,
+                                    int *line, int *column);
 /* only exported for os.Worker() */
 JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
 /* don't call this recursively */
