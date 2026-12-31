@@ -29638,6 +29638,12 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
 
         if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
             if (s->token.val == '[' || s->token.val == '{') {
+                /* A default initializer must not see the previous item.
+                   label_next bypasses the entry before the RHS. */
+                if (tok != TOK_VAR) {
+                    emit_op(s, OP_enter_scope);
+                    emit_u16(s, fd->scope_level);
+                }
                 if (js_parse_destructuring_element(s, tok, false, true, -1, false, false) < 0)
                     return -1;
                 has_destructuring = true;

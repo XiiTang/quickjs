@@ -73,3 +73,13 @@ a captured parameter. Move the label ahead of scope entry, keeping the
 exception on the stack. No change to exception dispatch or finally.
 tests/test_loop.js covers normal exits, rethrows and both binding patterns.
 Recheck this case separately when retiring the block patch.
+
+## Reinitialize lexical iteration patterns
+
+In v0.19.0 the next-item jump in for-in and for-of bypasses the
+initial scope entry. A default in a destructuring head can silently
+read the prior item's value instead of throwing ReferenceError. Emit
+scope entry before each lexical pattern, including for-await-of.
+Keep the RHS scope, simple stores, var, assignment targets and iterator
+cleanup. tests/test_loop.js contrasts lexical patterns and var. Retire
+when a release passes these cases. See Boundless #3635.

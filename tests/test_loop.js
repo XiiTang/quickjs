@@ -535,3 +535,19 @@ function test_handler_reentry() {
         assert(group.map(f => f()).join(), "1,2,3");
 }
 test_handler_reentry();
+
+function test_iteration_pattern() {
+    let seen = [];
+    try {
+        for (let [x = y, y] of [[1, 2], []]) seen.push(x);
+    } catch (e) { seen.push(e.name); }
+    try {
+        for (const {x = y, y} of [{x: 3, y: 4}, {}]) seen.push(x);
+    } catch (e) { seen.push(e.name); }
+    try {
+        for (let [x, y = y] in {ab: 1, c: 2}) seen.push(y);
+    } catch (e) { seen.push(e.name); }
+    for (var [v = w, w] of [[5, 6], []]) seen.push(v);
+    assert(seen.join(), "1,ReferenceError,3,ReferenceError,b,ReferenceError,5,6");
+}
+test_iteration_pattern();
