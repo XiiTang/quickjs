@@ -93,3 +93,35 @@ it immediately after reloading it. A swap breaks the stack verifier. Include
 generator return from a suspended initializer in the same protected
 region. Simple and absent parameters keep their bytecode. Retire when
 upstream passes test_catch_binding_cleanup in tests/test_loop.js.
+
+## Collect discarded Program values before exhaustion
+
+Boundless #3658. The WASI guest traps on a configured heap denial and
+can reach its linear memory ceiling even earlier. Upstream
+[#1932](https://github.com/quickjs-ng/quickjs/issues/1932) remains open.
+Discussion on [#1934](https://github.com/quickjs-ng/quickjs/pull/1934)
+stalled after the November review and December follow-up. Its 4096-byte
+reserve still allows property and Map growth to exhaust the heap.
+Recheck on upstream changes. Retire each part when a release covers it.
+
+- Upstream schedules at 1.5 times the surviving heap even beyond the
+  limit. Cap growth at half the remaining room. Require some growth
+  from a sampled low to avoid scanning every object near exhaustion.
+  Keep collection reachable after a drop (gc_after_full_heap).
+  gc_before_memory_limit checks cycles including growing objects and Maps.
+- Upstream can refuse a string or ArrayBuffer backing before another
+  object triggers collection. Try collection at those two safe points
+  before a configured refusal (gc_before_memory_limit). Keep allocator
+  failures, the denial hook and the guest's private delivery refusal.
+  Do not collect inside a general allocation or retry a failed mutation.
+- Upstream ignores adopted storage. The guest moves Rust byte answers
+  into fixed, unshared buffers. Count their growth toward collection
+  and discount retained bytes from available room, leaving up to 4 MiB
+  before halving so a large live index can amortize scans. Keep the
+  heap limit independent. Preserve transfer, detach and callback behavior.
+  See gc_counts_external_buffers and the Program tests for retained and
+  dropped answers. Retire when upstream accounts for both lifetimes.
+- Upstream can collect while constructing an allocation exception
+  during release. Skip both automatic triggers there, preserving the
+  original failure (gc_not_while_out_of_memory). Recheck
+  [#2002](https://github.com/quickjs-ng/quickjs/pull/2002) on upgrade.

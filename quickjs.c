@@ -371,6 +371,15 @@ struct JSRuntime {
     struct list_head tmp_obj_list; /* used during GC */
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
+    /* the lowest sampled heap usage since the last automatic collection, and how
+       much more a further one needs */
+    size_t malloc_gc_low;
+    size_t malloc_gc_step;
+    /* memory the embedder allocated for ArrayBuffers and hands over to them,
+       and its sampled low since the last automatic collection. What came
+       since brings the next collection closer. The limit ignores it. */
+    size_t external_size;
+    size_t external_low;
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     struct list_head string_list; /* list of JSString.link */
 #endif
@@ -1734,25 +1743,86 @@ JSValue JS_DupValueRT(JSRuntime *rt, JSValueConst v)
     return js_dup(v);
 }
 
+static void js_collect(JSRuntime *rt)
+{
+    size_t size, room, limit;
+
+#ifdef ENABLE_DUMPS // JS_DUMP_GC
+    if (check_dump_flag(rt, JS_DUMP_GC)) {
+        printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
+    }
+#endif
+    JS_RunGC(rt);
+    size = rt->malloc_state.malloc_size;
+    limit = rt->malloc_state.malloc_limit;
+    room = size >> 1;
+    rt->malloc_gc_step = 0;
+    if (limit != 0) {
+        size_t left = size < limit ? limit - size : 0;
+
+        /* a nearly full heap must not collect at every object */
+        rt->malloc_gc_step = min_int64(room, limit / 1024);
+        /* Retained buffers share linear memory with the heap. Let them
+           shorten the interval to 2 MiB, but only a tight heap should
+           force shorter intervals on a large live object graph. */
+        if (left > (4 << 20))
+            left -= min_int64(rt->external_size, left - (4 << 20));
+        room = min_int64(room, left / 2);
+    }
+    rt->malloc_gc_low = size;
+    rt->external_low = rt->external_size;
+    rt->malloc_gc_threshold = size + room;
+}
+
+/* Whether a collection may run now and enough came since the last one.
+   'size' is the memory in use with the new allocation. */
+static bool js_can_collect(JSRuntime *rt, size_t size)
+{
+    /* the allocation that failed can come from free_object() */
+    if (rt->in_out_of_memory)
+        return false;
+#ifndef FORCE_GC_AT_MALLOC
+    if (rt->malloc_gc_low > rt->malloc_state.malloc_size)
+        rt->malloc_gc_low = rt->malloc_state.malloc_size;
+    if (size <= rt->malloc_gc_low + rt->malloc_gc_step)
+        return false;
+#endif
+    return true;
+}
+
 static void js_trigger_gc(JSRuntime *rt, size_t size)
 {
     bool force_gc;
+
+    if (rt->external_low > rt->external_size)
+        rt->external_low = rt->external_size;
+    size += rt->malloc_state.malloc_size +
+        (rt->external_size - rt->external_low);
 #ifdef FORCE_GC_AT_MALLOC
     force_gc = true;
 #else
-    force_gc = ((rt->malloc_state.malloc_size + size) >
-                rt->malloc_gc_threshold);
+    force_gc = size > rt->malloc_gc_threshold;
 #endif
-    if (force_gc) {
-#ifdef ENABLE_DUMPS // JS_DUMP_GC
-        if (check_dump_flag(rt, JS_DUMP_GC)) {
-            printf("GC: size=%zd\n", rt->malloc_state.malloc_size);
-        }
+    if (js_can_collect(rt, size) && force_gc)
+        js_collect(rt);
+}
+
+/* Collect before the memory of a string or an ArrayBuffer that the limit
+   would refuse. Most other allocations are made while an object is changed
+   or freed, where a collection cannot run. */
+static void js_trigger_gc_at_limit(JSRuntime *rt, size_t size)
+{
+    bool force_gc;
+
+    size += rt->malloc_state.malloc_size;
+#ifdef FORCE_GC_AT_MALLOC
+    force_gc = true;
+#else
+    force_gc = (rt->malloc_gc_threshold != (size_t)-1 &&
+                size > rt->malloc_state.malloc_limit - 1);
 #endif
-        JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_state.malloc_size +
-            (rt->malloc_state.malloc_size >> 1);
-    }
+    if (force_gc && js_can_collect(rt, size))
+        js_collect(rt);
 }
 
 static size_t js_malloc_usable_size_unknown(const void *ptr)
@@ -2667,6 +2737,7 @@ size_t JS_GetGCThreshold(JSRuntime *rt) {
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
+    rt->malloc_gc_step = 0;
 }
 
 #define malloc(s) malloc_is_forbidden(s)
@@ -2795,6 +2866,8 @@ static JSString *js_alloc_string_rt(JSRuntime *rt, int max_len, int is_wide_char
 static JSString *js_alloc_string(JSContext *ctx, int max_len, int is_wide_char)
 {
     JSString *p;
+    js_trigger_gc_at_limit(ctx->rt, sizeof(JSString) +
+                           ((size_t)max_len << is_wide_char) + 1);
     p = js_alloc_string_rt(ctx->rt, max_len, is_wide_char);
     if (unlikely(!p)) {
         JS_ThrowOutOfMemory(ctx);
@@ -60063,6 +60136,16 @@ static uint8_t const typed_array_size_log2[JS_TYPED_ARRAY_COUNT] = {
     1, 2, 3                 // Float16Array, Float32Array, Float64Array
 };
 
+/* The part of rt->external_size that belongs to 'abuf'. Shared memory is not
+   the buffer's alone, and the size of a resizable buffer changes. */
+static size_t js_array_buffer_external_size(const JSArrayBuffer *abuf)
+{
+    if (!abuf->realloc_func || abuf->realloc_func == js_array_buffer_realloc ||
+        abuf->shared || abuf->max_byte_length >= 0)
+        return 0;
+    return abuf->byte_length;
+}
+
 static JSValue js_array_buffer_constructor3(JSContext *ctx,
                                             JSValueConst new_target,
                                             uint64_t len, uint64_t *max_len,
@@ -60123,6 +60206,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
             memset(abuf->data, 0, sab_alloc_len);
         } else {
             /* the allocation must be done after the object creation */
+            js_trigger_gc_at_limit(rt, len);
             abuf->data = js_mallocz(ctx, max_int(len, 1));
             if (!abuf->data)
                 goto fail;
@@ -60147,6 +60231,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
     abuf->opaque = opaque;
     abuf->realloc_func = realloc_func;
+    rt->external_size += js_array_buffer_external_size(abuf);
     if (alloc_flag && buf)
         memcpy(abuf->data, buf, len);
     JS_SetOpaqueInternal(obj, abuf);
@@ -60293,6 +60378,7 @@ static void js_array_buffer_finalizer(JSRuntime *rt, JSValueConst val)
         if (abuf->shared && rt->sab_funcs.sab_free) {
             rt->sab_funcs.sab_free(rt->sab_funcs.sab_opaque, abuf->data);
         } else {
+            rt->external_size -= js_array_buffer_external_size(abuf);
             if (abuf->realloc_func)
                 abuf->realloc_func(rt, abuf->opaque, abuf->data, 0);
         }
@@ -60396,6 +60482,7 @@ void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
     if (!abuf || abuf->detached)
         return;
     if (abuf->realloc_func) {
+        ctx->rt->external_size -= js_array_buffer_external_size(abuf);
         abuf->realloc_func(ctx->rt, abuf->opaque, abuf->data, 0);
         // don't free it again in the finalizer
         abuf->realloc_func = NULL;
@@ -60580,6 +60667,7 @@ static JSValue js_array_buffer_transfer(JSContext *ctx, JSValueConst this_val,
         if (new_len > old_len)
             memset(bs + old_len, 0, new_len - old_len);
     }
+    ctx->rt->external_size -= js_array_buffer_external_size(abuf);
     /* neuter the source */
     abuf->data = NULL;
     abuf->byte_length = 0;

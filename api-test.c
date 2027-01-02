@@ -3310,8 +3310,184 @@ static void test_memory_limit_hook(void)
     JS_FreeRuntime(rt);
 }
 
+// garbage in cycles must not use up the memory limit
+static void gc_before_memory_limit(void)
+{
+    static const char *const garbage[] = {
+        // objects
+        "for (let i = 0; i < 200000; i++) { const a = {}; a.self = a; }",
+        // more in one string than the limit leaves beside another
+        "for (let i = 0; i < 20; i++) { const a = {}; a.self = a; a.s = 'x'.repeat(1200000); }",
+        "for (let i = 0; i < 20; i++) { const a = {}; a.self = a; a.b = new ArrayBuffer(1200000); }",
+        // tables that grow while nothing can be collected
+        "for (let i = 0; i < 20; i++) { const a = {}; a.self = a; for (let k = 0; k < 6000; k++) a['k' + k] = k; }",
+        "for (let i = 0; i < 20; i++) { const a = new Map(); a.set(0, a); for (let k = 1; k < 6000; k++) a.set(k, k); }",
+    };
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue ret;
+    size_t i;
+
+    for (i = 0; i < countof(garbage); i++) {
+        rt = new_runtime();
+        ctx = JS_NewContext(rt);
+        JS_SetMemoryLimit(rt, 8 << 20);
+        ret = eval(ctx, "globalThis.keep = new Uint8Array(6 << 20);");
+        assert(!JS_IsException(ret));
+        JS_FreeValue(ctx, ret);
+        ret = eval(ctx, garbage[i]);
+        assert(!JS_IsException(ret));
+        JS_FreeValue(ctx, ret);
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(rt);
+    }
+}
+
+static size_t external_held;
+
+static void *external_realloc(JSRuntime *rt, void *opaque, void *ptr,
+                              size_t size)
+{
+    if (size == 0) {
+        external_held -= (uintptr_t)opaque;
+        free(ptr);
+    }
+    return NULL;
+}
+
+// make(size): a buffer on memory the embedder allocated
+static JSValue external_buffer(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv)
+{
+    uint32_t size;
+    void *data;
+
+    if (JS_ToUint32(ctx, &size, argv[0]))
+        return JS_EXCEPTION;
+    data = malloc(size);
+    assert(data);
+    external_held += size;
+    return JS_NewArrayBuffer(ctx, data, size, /*max_len*/0, external_realloc,
+                             (void *)(uintptr_t)size, false);
+}
+
+static void external_eval(JSContext *ctx, const char *code)
+{
+    JSValue ret = eval(ctx, code);
+    assert(!JS_IsException(ret));
+    JS_FreeValue(ctx, ret);
+}
+
+// memory the embedder hands over brings the next collection closer
+static void gc_counts_external_buffers(void)
+{
+    static const char cycles[] =
+        "for (let i = 0; i < 200000; i++) { const a = {}; a.self = a; }";
+    JSRuntime *rt = new_runtime();
+    JSContext *ctx = JS_NewContext(rt);
+    JSValue global = JS_GetGlobalObject(ctx);
+
+    JS_SetPropertyStr(ctx, global, "make",
+                      JS_NewCFunction(ctx, external_buffer, "make", 1));
+    JS_FreeValue(ctx, global);
+    JS_SetMemoryLimit(rt, 8 << 20);
+    external_eval(ctx,
+        "for (let i = 0; i < 200; i++) {"
+        "    const a = { b: make(1 << 20) }; a.self = a;"
+        "    if (i % 3 == 1) a.b = a.b.transfer();"
+        "    if (i % 3 == 2) a.b.transfer(0);"
+        "}");
+    assert(external_held <= 4 << 20);
+    JS_RunGC(rt);
+    assert(external_held == 0);
+
+    // more than the limit, held through collections, still fits
+    external_eval(ctx, "globalThis.big = make(32 << 20);");
+    external_eval(ctx, cycles);
+    external_eval(ctx, "if (big.byteLength != 32 << 20) throw 0;");
+    assert(external_held == 32 << 20);
+    // dropping it must not put the next collection off
+    external_eval(ctx, "big = null;");
+    assert(external_held == 0);
+    external_eval(ctx, cycles);
+
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
+// a collection that found the heap full must not put the next one off
+// once the heap is empty again
+static void gc_after_full_heap(void)
+{
+    JSRuntime *rt = new_runtime();
+    JSContext *ctx = JS_NewContext(rt);
+    JSMemoryUsage stats;
+    JSValue churn, ret;
+
+    external_eval(ctx, "globalThis.keep = new Uint8Array(6 << 20);");
+    churn = eval(ctx,
+        "() => { keep = null;"
+        "  for (let i = 0; i < 200000; i++) { const a = {}; a.self = a; } }");
+    assert(!JS_IsException(churn));
+    JS_ComputeMemoryUsage(rt, &stats);
+    JS_SetMemoryLimit(rt, (size_t)stats.malloc_size + 5000);
+    JS_SetGCThreshold(rt, 0);
+    JS_FreeValue(ctx, JS_NewObject(ctx));
+    ret = JS_Call(ctx, churn, JS_UNDEFINED, 0, NULL);
+    assert(!JS_IsException(ret));
+    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, churn);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
+// the allocation that failed can come from free_object(), so making the
+// exception must not collect
+static void gc_not_while_out_of_memory(void)
+{
+    JSRuntime *rt = new_runtime();
+    JSContext *ctx = JS_NewContext(rt);
+    JSMemoryUsage stats;
+    JSValue alive, make, ret;
+
+    JS_SetGCThreshold(rt, -1);
+    external_eval(ctx, "globalThis.probe = undefined;");
+    alive = eval(ctx, "() => probe.deref() !== undefined");
+    make = eval(ctx,
+        "() => { const a = {}; a.self = a; probe = new WeakRef(a);"
+        // the first use of a builtin method creates it
+        "  probe.deref(); }");
+    ret = JS_Call(ctx, make, JS_UNDEFINED, 0, NULL);
+    assert(!JS_IsException(ret));
+    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, make);
+    JS_ComputeMemoryUsage(rt, &stats);
+    JS_SetMemoryLimit(rt, (size_t)stats.malloc_size + 4096);
+    JS_SetGCThreshold(rt, 0);
+    assert(!js_malloc(ctx, 100000));
+    JS_SetGCThreshold(rt, -1);
+    JS_SetMemoryLimit(rt, 0);
+    ret = JS_GetException(ctx);
+    assert(JS_IsError(ret));
+    JS_FreeValue(ctx, ret);
+    ret = JS_Call(ctx, alive, JS_UNDEFINED, 0, NULL);
+    assert(JS_ToBool(ctx, ret) == 1);
+    JS_FreeValue(ctx, ret);
+    JS_RunGC(rt);
+    ret = JS_Call(ctx, alive, JS_UNDEFINED, 0, NULL);
+    assert(JS_ToBool(ctx, ret) == 0);
+    JS_FreeValue(ctx, ret);
+    JS_FreeValue(ctx, alive);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
 int main(void)
 {
+    gc_before_memory_limit();
+    gc_counts_external_buffers();
+    gc_after_full_heap();
+    gc_not_while_out_of_memory();
     test_memory_limit_hook();
     cfunctions();
     sync_call();
